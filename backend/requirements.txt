@@ -1,6 +1,5 @@
 # LangChain / LangGraph
 langchain-core
-langchain-community
 langgraph
 langchain-groq
 
@@ -28,3 +27,4 @@ tqdm
 
 # Tests
 pytest
+httpx

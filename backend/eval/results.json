@@ -1,0 +1,44 @@
+{
+  "normalization": {
+    "variants": 880,
+    "accuracy": 0.985,
+    "known_skills": 176,
+    "distinct_skills_merged": 0
+  },
+  "gap_detection": {
+    "profiles": 400,
+    "exact_lowercase": {
+      "precision": 0.704,
+      "recall": 0.991,
+      "f1": 0.823
+    },
+    "canonical": {
+      "precision": 0.984,
+      "recall": 0.986,
+      "f1": 0.985
+    }
+  },
+  "role_recovery": {
+    "train_profiles": 320,
+    "test_profiles": 320,
+    "default_weights": {
+      "weighted": 0.5,
+      "coverage": 0.35,
+      "overlap": 0.15
+    },
+    "tuned_weights": {
+      "weighted": 0.0,
+      "coverage": 0.85,
+      "overlap": 0.15
+    },
+    "test_default": {
+      "top1": 0.991,
+      "mrr": 0.995
+    },
+    "test_tuned": {
+      "top1": 0.991,
+      "mrr": 0.995
+    },
+    "decision": "keep default weights (tuning does not improve test MRR)"
+  }
+}

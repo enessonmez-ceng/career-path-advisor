@@ -7,6 +7,8 @@ from pydantic import BaseModel, Field
 from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 
+from graph.utils.cache_service import cached, gap_analysis_cache
+
 
 class SkillGapItem(BaseModel):
     """Model for individual skill gap"""
@@ -34,7 +36,11 @@ GAP_ANALYZER_PROMPT = ChatPromptTemplate.from_messages([
     ("system", """You are a career development expert who specializes in skill gap analysis.
 Your task is to analyze the gap between a candidate's current skills and the requirements for their target role.
 Provide actionable recommendations for each skill gap identified.
-Prioritize gaps based on their importance for the target role."""),
+Prioritize gaps based on their importance for the target role.
+
+When reference requirements are given, base the skill gaps on them: every
+missing must-have skill is a gap, and do not invent requirements the reference
+does not list. Only when no reference is given, use your own knowledge of the role."""),
     ("human", """Analyze the skill gap for this candidate:
 
 **Current Skills:**
@@ -44,6 +50,9 @@ Prioritize gaps based on their importance for the target role."""),
 
 **Work Experience:**
 {experience_summary}
+
+**Reference requirements for this role:**
+{role_requirements}
 
 Please identify:
 1. Skills they're missing for the target role
@@ -57,10 +66,12 @@ Please identify:
 gap_analyzer_chain = GAP_ANALYZER_PROMPT | llm.with_structured_output(GapAnalysisResult)
 
 
+@cached(gap_analysis_cache)
 def analyze_skill_gaps(
     current_skills: List[str],
     target_role: str,
-    experience_summary: str = ""
+    experience_summary: str = "",
+    role_requirements: str = "",
 ) -> GapAnalysisResult:
     """
     Analyze skill gaps between current skills and target role requirements.
@@ -69,6 +80,8 @@ def analyze_skill_gaps(
         current_skills: List of the candidate's current skills
         target_role: The target job role/position
         experience_summary: Brief summary of work experience
+        role_requirements: Grounding text listing the role's required and
+            missing skills (empty when the role is not in the role file)
         
     Returns:
         GapAnalysisResult object containing the analysis
@@ -78,6 +91,7 @@ def analyze_skill_gaps(
     result = gap_analyzer_chain.invoke({
         "current_skills": skills_str,
         "target_role": target_role,
-        "experience_summary": experience_summary or "No experience details provided"
+        "experience_summary": experience_summary or "No experience details provided",
+        "role_requirements": role_requirements or "None given",
     })
     return result

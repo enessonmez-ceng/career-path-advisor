@@ -60,7 +60,8 @@ def parse_node(state: CareerState) -> dict:
     
     return {
         "name": parsed.name,
-        "email": parsed.email,
+        # The LLM only sees masked text; the e-mail comes from the local extraction
+        "email": state.get("email") or (parsed.email if parsed.email and "[" not in parsed.email else None),
         "current_skills": raw_skills,
         "experiences": experiences,
         "education": education,

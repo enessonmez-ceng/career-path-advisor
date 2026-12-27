@@ -10,7 +10,23 @@ Components:
   4. A weighted hybrid of the above
 """
 
+import logging
 from typing import List, Dict, Optional
+
+logger = logging.getLogger(__name__)
+
+
+def _canonical_set(skills: List[str]) -> set:
+    """Canonical skill names, so "React.js" and "react" compare equal."""
+    from graph.utils.llm_validator import canonical_skill
+    return {c for c in (canonical_skill(s) for s in skills if s) if c}
+
+
+# Hybrid score weights (components listed in calculate_match_score). Set by
+# hand; a grid search on the role-recovery benchmark in eval/ found no setting
+# that beats them on held-out profiles (see eval/README.md).
+HYBRID_WEIGHTS_TEXT = {"weighted": 0.4, "coverage": 0.3, "tfidf": 0.2, "overlap": 0.1}
+HYBRID_WEIGHTS_SKILLS_ONLY = {"weighted": 0.5, "coverage": 0.35, "overlap": 0.15}
 
 
 # ═══════════════════════════════════════════════════════════
@@ -112,8 +128,8 @@ def weighted_match_score(
     if skill_categories is None:
         skill_categories = {}
 
-    user_set = {s.lower().strip() for s in user_skills}
-    job_set = {s.lower().strip() for s in job_skills}
+    user_set = _canonical_set(user_skills)
+    job_set = _canonical_set(job_skills)
 
     matched = user_set & job_set
     missing = job_set - user_set
@@ -161,7 +177,7 @@ def tfidf_similarity(user_text: str, job_texts: List[str]) -> List[float]:
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
     except ImportError:
-        print("scikit-learn is not installed; TF-IDF score set to 0")
+        logger.warning("scikit-learn is not installed; TF-IDF score set to 0")
         return [0.0] * len(job_texts)
 
     if not user_text or not job_texts:
@@ -176,7 +192,10 @@ def tfidf_similarity(user_text: str, job_texts: List[str]) -> List[float]:
         max_features=1000,
         ngram_range=(1, 2),  # unigrams + bigrams
     )
-    tfidf_matrix = vectorizer.fit_transform(all_texts)
+    try:
+        tfidf_matrix = vectorizer.fit_transform(all_texts)
+    except ValueError:  # empty vocabulary, e.g. only stop words
+        return [0.0] * len(job_texts)
 
     # User vector vs every posting vector
     similarities = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:])
@@ -194,23 +213,28 @@ def calculate_match_score(
     user_text: str = "",
     job_text: str = "",
     skill_categories: Dict[str, str] = None,
+    tfidf_score: Optional[float] = None,
+    weights: Optional[Dict[str, float]] = None,
 ) -> Dict:
     """
     Main score combining all components.
 
-    Formula:
-        final_score = 0.4 * weighted_skill_score 
+    Formula (default weights, see HYBRID_WEIGHTS_*):
+        final_score = 0.4 * weighted_skill_score
                     + 0.3 * coverage_score
-                    + 0.2 * tfidf_score   (only when both texts exist)
+                    + 0.2 * tfidf_score   (only when text is available)
                     + 0.1 * overlap_score
+
+    tfidf_score can be passed in precomputed: rank_opportunities fits TF-IDF
+    once over all candidates, which gives meaningful IDF weights.
 
     No LLM call; fully deterministic.
     
     Returns:
         Dict with final_score, breakdown, matched/missing skills
     """
-    user_set = {s.lower().strip() for s in user_skills}
-    job_set = {s.lower().strip() for s in job_skills}
+    user_set = _canonical_set(user_skills)
+    job_set = _canonical_set(job_skills)
 
     # 1. Weighted match
     weighted = weighted_match_score(user_skills, job_skills, skill_categories)
@@ -222,26 +246,21 @@ def calculate_match_score(
     overlap = overlap_coefficient(user_set, job_set)
 
     # 4. TF-IDF (only if text available)
-    tfidf_score = 0.0
-    if user_text and job_text:
-        scores = tfidf_similarity(user_text, [job_text])
-        tfidf_score = scores[0] if scores else 0.0
+    has_text = tfidf_score is not None or bool(user_text and job_text)
+    if tfidf_score is None:
+        tfidf_score = 0.0
+        if user_text and job_text:
+            scores = tfidf_similarity(user_text, [job_text])
+            tfidf_score = scores[0] if scores else 0.0
 
     # Hybrid score
-    if user_text and job_text:
-        final = (
-            0.4 * weighted["score"]
-            + 0.3 * coverage
-            + 0.2 * tfidf_score
-            + 0.1 * overlap
-        )
-    else:
-        # No text: skill-based only
-        final = (
-            0.5 * weighted["score"]
-            + 0.35 * coverage
-            + 0.15 * overlap
-        )
+    w = weights or (HYBRID_WEIGHTS_TEXT if has_text else HYBRID_WEIGHTS_SKILLS_ONLY)
+    final = (
+        w.get("weighted", 0.0) * weighted["score"]
+        + w.get("coverage", 0.0) * coverage
+        + w.get("tfidf", 0.0) * tfidf_score
+        + w.get("overlap", 0.0) * overlap
+    )
 
     return {
         "final_score": round(final, 3),
@@ -293,7 +312,8 @@ def rank_opportunities(
     user_skills: List[str],
     opportunities: List[Dict],
     user_text: str = "",
-    top_k: int = 10,
+    top_k: Optional[int] = 10,
+    weights: Optional[Dict[str, float]] = None,
 ) -> List[Dict]:
     """
     Score and rank opportunities for one user.
@@ -302,22 +322,26 @@ def rank_opportunities(
         user_skills: User's skills
         opportunities: Items with "title", "required_skills", "description", ...
         user_text: User profile / CV text
-        top_k: Number of results to return
+        top_k: Number of results to return (None for all)
+        weights: Optional hybrid weights (defaults to HYBRID_WEIGHTS_*)
     
     Returns:
         Opportunities sorted by score
     """
+    # Fit TF-IDF once over all candidates instead of once per pair
+    job_texts = [opp.get("description", "") or "" for opp in opportunities]
+    tfidf_scores = [None] * len(opportunities)
+    if user_text and any(job_texts):
+        tfidf_scores = tfidf_similarity(user_text, job_texts)
+
     scored = []
 
-    for opp in opportunities:
-        job_skills = opp.get("required_skills", [])
-        job_text = opp.get("description", "")
-
+    for opp, tfidf_score in zip(opportunities, tfidf_scores):
         result = calculate_match_score(
             user_skills=user_skills,
-            job_skills=job_skills,
-            user_text=user_text,
-            job_text=job_text,
+            job_skills=opp.get("required_skills", []),
+            tfidf_score=tfidf_score,
+            weights=weights,
         )
 
         scored.append({
@@ -332,4 +356,42 @@ def rank_opportunities(
     # Highest score first
     scored.sort(key=lambda x: x["match_score"], reverse=True)
 
-    return scored[:top_k]
+    return scored if top_k is None else scored[:top_k]
+
+
+def rank_learning_resources(
+    gap_skills: List[str],
+    resources: List[Dict],
+    top_k: Optional[int] = None,
+) -> List[Dict]:
+    """
+    Rank courses and certifications by how many of the user's gaps they teach.
+
+    Jobs are ranked by skills the user already has; learning resources are
+    ranked the other way round, by the skills the user is missing.
+
+    Score = 0.7 * share of the user's gaps the resource covers
+          + 0.3 * share of the resource's skills that are gaps (focus)
+    """
+    gaps = _canonical_set(gap_skills)
+    scored = []
+    for res in resources:
+        teaches = _canonical_set(res.get("required_skills", []))
+        covered = sorted(gaps & teaches)
+        gap_cover = len(covered) / len(gaps) if gaps else 0.0
+        focus = len(covered) / len(teaches) if teaches else 0.0
+        score = round(0.7 * gap_cover + 0.3 * focus, 3)
+        if covered:
+            explanation = f"Covers {len(covered)} of your {len(gaps)} gaps: {', '.join(covered[:5])}."
+        elif gaps:
+            explanation = "Does not cover any of your identified gaps."
+        else:
+            explanation = "No skill gaps identified to match against."
+        scored.append({
+            **res,
+            "match_score": score,
+            "matched_skills": covered,
+            "match_explanation": explanation,
+        })
+    scored.sort(key=lambda x: x["match_score"], reverse=True)
+    return scored if top_k is None else scored[:top_k]

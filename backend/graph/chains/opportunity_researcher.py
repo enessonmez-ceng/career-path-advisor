@@ -9,6 +9,9 @@ Retrieval order:
     2. Keyword search: used only when the profile embedding cannot be built.
 """
 from typing import List
+import logging
+
+logger = logging.getLogger(__name__)
 
 
 def research_opportunities(
@@ -68,9 +71,9 @@ def research_opportunities(
                         all_opportunities["certifications"].append(opp)
 
                 db_total = sum(len(v) for v in all_opportunities.values())
-                print(f"[Semantic] Found {db_total} opportunities in ChromaDB")
+                logger.info(f"[Semantic] Found {db_total} opportunities in ChromaDB")
             else:
-                print("[Semantic] Could not build profile embedding, falling back to keyword search")
+                logger.warning("[Semantic] Could not build profile embedding, falling back to keyword search")
                 search_keywords = list(set(
                     (current_skills or []) + (skill_gaps or []) + [target_role]
                 ))
@@ -81,7 +84,7 @@ def research_opportunities(
                 all_opportunities["courses"].extend(db_courses)
 
         except Exception as e:
-            print(f"[Semantic] Search error: {e}")
+            logger.exception(f"[Semantic] Search error: {e}")
 
     # Pre-sort by any existing score; the match node re-ranks afterwards.
     for category in all_opportunities:

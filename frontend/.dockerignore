@@ -1,0 +1,12 @@
+.git
+**/.venv
+**/__pycache__
+**/.pytest_cache
+**/node_modules
+**/.next
+**/.env
+backend/chroma_db
+*.csv
+jobs/
+companies/
+mappings/

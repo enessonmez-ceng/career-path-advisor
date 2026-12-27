@@ -1,71 +1,49 @@
 """
 Match Node
-Re-scores and ranks all opportunities against the user profile.
+Re-scores and ranks the retrieved opportunities against the user profile.
 """
 from graph.state import CareerState
+from graph.utils.skill_matcher import rank_opportunities, rank_learning_resources
 
 
-
-async def match_node(state: CareerState) -> dict:
+def match_node(state: CareerState) -> dict:
     """
-    Match and rank all gathered opportunities against the user profile.
-    
-    Reads: internship_recommendations, course_recommendations,
-           event_recommendations, certification_recommendations,
-           current_skills, target_role, skill_gaps, strengths
-    Writes: updated recommendation lists with match scores
+    Rank each recommendation list with the deterministic matcher.
+
+    Jobs, internships and events are ranked by the skills the user has.
+    Courses and certifications are ranked by the gaps they cover: the
+    deterministic role gaps plus the gaps found by the LLM analysis.
+
+    Reads: *_recommendations, current_skills, strengths, role_gaps, skill_gaps
+    Writes: *_recommendations (scored and sorted)
     """
-    current_skills = state.get("current_skills", [])
-    target_role = state.get("target_role", "Software Developer")
-    skill_gaps = state.get("skill_gaps", [])
+    skill_names = [s.get("name", "") for s in state.get("current_skills", []) if s.get("name")]
     strengths = state.get("strengths", [])
-    
-    # Extract names
-    skill_names = [s.get("name", "") for s in current_skills if s.get("name")]
-    gap_names = [g.get("skill", "") for g in skill_gaps if g.get("skill")]
-    
-    # Combine all opportunities
-    all_opportunities = (
-        state.get("internship_recommendations", [])
-        + state.get("course_recommendations", [])
-        + state.get("event_recommendations", [])
-        + state.get("certification_recommendations", [])
-    )
-    
-    if not all_opportunities:
-        return {}
-    
-    # Run the custom hybrid matcher (0 API cost, explainable)
-    from graph.utils.skill_matcher import rank_opportunities
-    
-    scored_opps = rank_opportunities(
-        user_skills=skill_names,
-        opportunities=all_opportunities,
-        user_text=" ".join(strengths) if strengths else "",
-    )
-    
-    # Build a lookup from matched results
-    score_lookup = {}
-    for opp in scored_opps:
-        score_lookup[opp["title"]] = {
-            "match_score": opp["match_score"],
-            "reason": opp["match_explanation"],
-        }    
+    user_text = " ".join(strengths) if strengths else ""
 
-    
-    # Update scores in each category
-    def update_scores(recommendations: list) -> list:
-        for rec in recommendations:
-            title = rec.get("title", "")
-            if title in score_lookup:
-                rec["match_score"] = score_lookup[title]["match_score"]
-                rec["reason"] = score_lookup[title]["reason"]
-        # Sort by match_score descending
-        return sorted(recommendations, key=lambda x: x.get("match_score", 0), reverse=True)
-    
+    llm_gaps = [g.get("skill", "") for g in state.get("skill_gaps", []) if g.get("skill")]
+    gap_skills = list(dict.fromkeys(state.get("role_gaps", []) + llm_gaps))
+
+    def rank_by_skills(items: list) -> list:
+        if not items:
+            return []
+        ranked = rank_opportunities(skill_names, items, user_text=user_text, top_k=None)
+        return [_with_reason(item) for item in ranked]
+
+    def rank_by_gaps(items: list) -> list:
+        if not items:
+            return []
+        return [_with_reason(item) for item in rank_learning_resources(gap_skills, items)]
+
     return {
-        "internship_recommendations": update_scores(state.get("internship_recommendations", [])),
-        "course_recommendations": update_scores(state.get("course_recommendations", [])),
-        "event_recommendations": update_scores(state.get("event_recommendations", [])),
-        "certification_recommendations": update_scores(state.get("certification_recommendations", [])),
+        "internship_recommendations": rank_by_skills(state.get("internship_recommendations", [])),
+        "event_recommendations": rank_by_skills(state.get("event_recommendations", [])),
+        "course_recommendations": rank_by_gaps(state.get("course_recommendations", [])),
+        "certification_recommendations": rank_by_gaps(state.get("certification_recommendations", [])),
     }
+
+
+def _with_reason(item: dict) -> dict:
+    """Expose the matcher's explanation in the `reason` field the UI shows."""
+    item["reason"] = item.get("match_explanation", item.get("reason", ""))
+    return item
