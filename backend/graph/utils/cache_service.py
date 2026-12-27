@@ -153,6 +153,7 @@ class InMemoryCache:
 cv_parse_cache = InMemoryCache(ttl=7200, max_size=100)       # 2 hours
 skill_extract_cache = InMemoryCache(ttl=7200, max_size=200)  # 2 hours
 embedding_cache = InMemoryCache(ttl=86400, max_size=1000)    # 24 hours
+gap_analysis_cache = InMemoryCache(ttl=7200, max_size=200)   # 2 hours
 
 
 # ═══════════════════════════════════════════════════════════
@@ -199,4 +200,5 @@ def get_all_cache_stats() -> Dict:
         "cv_parse": cv_parse_cache.get_stats(),
         "skill_extract": skill_extract_cache.get_stats(),
         "embedding": embedding_cache.get_stats(),
+        "gap_analysis": gap_analysis_cache.get_stats(),
     }

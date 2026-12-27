@@ -3,6 +3,7 @@ ChromaDB Client Utility
 Handles all ChromaDB operations: upsert, query, semantic search, and maintenance.
 Local, persistent vector store for opportunities (jobs, internships, courses).
 """
+import logging
 import os
 import uuid
 from typing import List, Optional
@@ -10,6 +11,8 @@ from datetime import datetime, timedelta, timezone
 
 import chromadb
 from dotenv import load_dotenv
+
+logger = logging.getLogger(__name__)
 
 load_dotenv()
 
@@ -37,7 +40,10 @@ def _get_embedding_service():
 # ═══════════════════════════════════════════════════════════
 
 _chroma_client: Optional[chromadb.PersistentClient] = None
-CHROMA_DB_PATH = os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "chroma_db")
+CHROMA_DB_PATH = os.getenv(
+    "CHROMA_DB_PATH",
+    os.path.join(os.path.dirname(os.path.dirname(os.path.dirname(__file__))), "chroma_db"),
+)
 COLLECTION_NAME = "opportunities"
 
 
@@ -125,7 +131,7 @@ def upsert_opportunities(items: List[dict]) -> int:
         try:
             embedding = svc["embed"](item)
         except Exception as e:
-            print(f"Embedding error for '{item.get('title', '')}': {e}")
+            logger.error(f"Embedding error for '{item.get('title', '')}': {e}")
             embedding = None
 
         batch_ids.append(doc_id)
@@ -177,7 +183,7 @@ def upsert_opportunities(items: List[dict]) -> int:
             )
         upserted_count = len(batch_ids)
     except Exception as e:
-        print(f"ChromaDB upsert error: {e}")
+        logger.error(f"ChromaDB upsert error: {e}")
 
     return upserted_count
 
@@ -226,7 +232,7 @@ def query_opportunities(
                 include=["metadatas", "documents", "distances"],
             )
         except Exception as e:
-            print(f"ChromaDB query error: {e}")
+            logger.error(f"ChromaDB query error: {e}")
             return []
     else:
         # No keywords — just get by filter
@@ -244,7 +250,7 @@ def query_opportunities(
                 "distances": [None],
             }
         except Exception as e:
-            print(f"ChromaDB get error: {e}")
+            logger.error(f"ChromaDB get error: {e}")
             return []
 
     return _parse_results(results, keywords)
@@ -334,7 +340,7 @@ def semantic_search(
             include=["metadatas", "documents", "distances"],
         )
     except Exception as e:
-        print(f"ChromaDB semantic search error: {e}")
+        logger.error(f"ChromaDB semantic search error: {e}")
         return []
 
     opportunities = []
@@ -413,7 +419,7 @@ def deactivate_stale(days: int = 30) -> int:
             )
         return len(stale_ids)
     except Exception as e:
-        print(f"ChromaDB deactivate error: {e}")
+        logger.error(f"ChromaDB deactivate error: {e}")
         return 0
 
 
@@ -425,7 +431,7 @@ def get_stats() -> dict:
         results = collection.get(include=["metadatas"])
         metas = results.get("metadatas", []) or []
     except Exception as e:
-        print(f"ChromaDB stats error: {e}")
+        logger.error(f"ChromaDB stats error: {e}")
         metas = []
 
     stats = {

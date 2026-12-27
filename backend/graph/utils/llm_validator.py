@@ -5,10 +5,12 @@ Checks skills produced by the LLM against a known-skill list:
   2. flags or rejects unknown skills (possible hallucinations)
   3. validates opportunity records (URL, title, skills)
 
-Not yet called by the graph; it is covered by unit tests and will be wired
-into skill extraction once the extraction eval can measure its effect.
+canonical_skill() is used by the matcher and the gap calculation so that
+"React.js", "ReactJS" and "react" compare as the same skill.
 """
 
+import re
+from functools import lru_cache
 from typing import List, Dict, Optional, Tuple
 
 
@@ -71,7 +73,100 @@ SKILL_ALIASES = {
     "sklearn": "scikit-learn",
     "nextjs": "next.js",
     "fastapi": "fastapi",
+    "reactjs": "react",
+    "react js": "react",
+    "nodejs": "node.js",
+    "node js": "node.js",
+    "vuejs": "vue",
+    "next js": "next.js",
+    "golang": "go",
+    "cpp": "c++",
+    "c sharp": "c#",
+    "postgre": "postgresql",
+    "postgre sql": "postgresql",
+    "ml": "machine learning",
+    "dl": "deep learning",
+    "huggingface": "hugging face",
+    "scikit learn": "scikit-learn",
+    "express.js": "express",
+    "expressjs": "express",
+    "tailwind css": "tailwind",
+    "github action": "github actions",
+    "rest": "rest api",
+    "restful api": "rest api",
+    "restful apis": "rest api",
+    "rest apis": "rest api",
 }
+
+
+@lru_cache(maxsize=1)
+def _known_skill_names() -> frozenset:
+    """KNOWN_SKILLS plus every skill named in the taxonomy and role files."""
+    names = set(KNOWN_SKILLS)
+    try:
+        from graph.utils.skill_database import get_skills_taxonomy, get_industry_requirements
+
+        def collect(node):
+            if isinstance(node, str):
+                names.add(_normalize_text(node))
+            elif isinstance(node, list):
+                for item in node:
+                    collect(item)
+            elif isinstance(node, dict):
+                for value in node.values():
+                    collect(value)
+
+        collect(get_skills_taxonomy().get("categories", {}))
+        for role in get_industry_requirements().get("roles", {}).values():
+            collect(role.get("required_skills", {}))
+    except (OSError, ValueError):
+        pass
+    # Alias targets must stay canonical even if a data file spells them differently
+    return frozenset(n for n in names if n not in SKILL_ALIASES)
+
+
+def _normalize_text(skill_name: str) -> str:
+    """Lowercase, trim, collapse whitespace and drop trailing punctuation."""
+    text = re.sub(r"\s+", " ", skill_name.strip().lower())
+    return text.rstrip(".,;:")
+
+
+@lru_cache(maxsize=4096)
+def canonical_skill(skill_name: str) -> str:
+    """
+    Map a skill name to one canonical form.
+
+    Order: alias table, exact known skill, then a conservative typo match
+    (at least 5 characters, same first letter, length within 1 character,
+    RapidFuzz ratio >= 80). The length rule keeps "reactor" from becoming
+    "react" while still fixing "pytohn" or "dokcer".
+    Unknown skills are returned normalised but otherwise unchanged.
+    """
+    normalized = _normalize_text(skill_name)
+    if not normalized:
+        return normalized
+    if normalized in SKILL_ALIASES:
+        return SKILL_ALIASES[normalized]
+
+    known = _known_skill_names()
+    if normalized in known:
+        return normalized
+
+    if len(normalized) >= 5:
+        try:
+            from rapidfuzz import fuzz, process
+
+            candidates = [
+                k for k in known
+                if k[:1] == normalized[:1] and abs(len(k) - len(normalized)) <= 1
+            ]
+            match = process.extractOne(normalized, candidates, scorer=fuzz.ratio, score_cutoff=80)
+            if match:
+                return match[0]
+        except ImportError:
+            pass
+
+    return normalized
 
 
 # ═══════════════════════════════════════════════════════════

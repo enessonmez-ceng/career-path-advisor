@@ -43,6 +43,9 @@ interface AnalysisResult {
   course_recommendations: Opportunity[];
   event_recommendations: Opportunity[];
   certification_recommendations: Opportunity[];
+  resolved_role?: string | null;
+  role_gaps?: string[];
+  warnings?: string[];
 }
 
 interface Opportunity {
@@ -220,6 +223,11 @@ export default function Home() {
                 Target: <span className="text-[var(--primary-light)]">{result.target_role}</span>
                 {result.email && <span> · {result.email}</span>}
               </p>
+              {result.resolved_role && result.resolved_role !== result.target_role && (
+                <p className="mt-1 text-xs text-[var(--muted)]">
+                  Compared with the {result.resolved_role} role requirements
+                </p>
+              )}
             </div>
             <button
               id="new-analysis-button"
@@ -233,6 +241,15 @@ export default function Home() {
               ← New Analysis
             </button>
           </div>
+
+          {/* Input warnings (truncation, removed instruction-like text) */}
+          {result.warnings && result.warnings.length > 0 && (
+            <div className="mb-6 rounded-xl border border-[var(--accent)]/30 bg-[var(--accent)]/10 px-4 py-3 text-sm text-[var(--accent)]">
+              {result.warnings.map((w, i) => (
+                <p key={i}>{w}</p>
+              ))}
+            </div>
+          )}
 
           {/* Tab Navbar */}
           <div className="mb-6 flex gap-1 overflow-x-auto rounded-xl bg-[var(--card)] p-1">

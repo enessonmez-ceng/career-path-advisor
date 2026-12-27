@@ -57,6 +57,8 @@ class CareerState(TypedDict):
     education: List[Education]
     
     # Analysis
+    resolved_role: Optional[str]    # target role mapped to a known role, if any
+    role_gaps: List[str]            # deterministic missing skills for that role
     skill_gaps: List[SkillGap]
     strengths: List[str]
     areas_to_improve: List[str]

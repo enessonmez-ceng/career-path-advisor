@@ -4,13 +4,14 @@ Analyzes skill gaps between current skills and target role requirements.
 """
 from graph.state import CareerState, SkillLevel
 from graph.chains.gap_analyzer import analyze_skill_gaps
+from graph.utils.skill_database import get_skills_for_role
 
 
 def analyze_node(state: CareerState) -> dict:
     """
     Analyze the gap between current skills and target role requirements.
     
-    Reads: current_skills, target_role, experiences
+    Reads: current_skills, target_role, experiences, resolved_role, role_gaps
     Writes: skill_gaps, strengths, areas_to_improve
     """
     current_skills = state.get("current_skills", [])
@@ -28,11 +29,24 @@ def analyze_node(state: CareerState) -> dict:
             f"({exp.get('duration', '')})\n"
         )
     
+    # Ground the LLM in the role file when the target role is a known role
+    role_requirements = ""
+    resolved_role = state.get("resolved_role")
+    if resolved_role:
+        required = get_skills_for_role(resolved_role)
+        role_requirements = (
+            f"Role: {resolved_role}\n"
+            f"Must have: {', '.join(required.get('must_have', []))}\n"
+            f"Nice to have: {', '.join(required.get('nice_to_have', []))}\n"
+            f"Missing from the candidate's skills: {', '.join(state.get('role_gaps', [])) or 'none'}"
+        )
+
     # Run the gap analysis
     gap_result = analyze_skill_gaps(
         current_skills=skill_names,
         target_role=target_role,
-        experience_summary=experience_summary
+        experience_summary=experience_summary,
+        role_requirements=role_requirements,
     )
     
     # Convert gap items to state format
