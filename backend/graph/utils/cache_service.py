@@ -1,39 +1,15 @@
 """
-Cache Service — API Yanıt Önbelleği (Maliyet Optimizasyonu)
-============================================================
+Cache Service
+In-memory TTL cache for LLM and embedding calls.
 
-📚 KAYNAKLAR (Bunları oku/izle):
-─────────────────────────────────
-1. Python functools.lru_cache:
-   https://docs.python.org/3/library/functools.html#functools.lru_cache
-   → Python'un built-in cache mekanizması. En basit yöntem.
+The pipeline caches by exact input: a hash of the function name and its
+arguments. Re-analysing the same CV, or embedding the same profile text, then
+skips the API call.
 
-2. Caching Strategies:
-   https://aws.amazon.com/caching/best-practices/
-   → Cache-aside, Write-through, TTL gibi stratejiler.
-
-3. Redis ile caching (ileri seviye):
-   https://redis.io/docs/latest/develop/
-   → Distributed cache. Birden fazla sunucu varsa gerekli.
-
-4. Hash fonksiyonları:
-   https://docs.python.org/3/library/hashlib.html
-   → Cache key oluşturmak için kullanılır.
-
-5. YouTube - "API Caching Patterns":
-   https://www.youtube.com/results?search_query=api+response+caching+python
-   → Pratik örnekler.
-
-AMAÇ:
-─────
-Aynı CV iki kez yüklenirse LLM'i tekrar çağırma!
-Bu dosya:
-  1. LLM yanıtlarını in-memory cache'de tutar
-  2. Aynı input gelince cache'den döner (ücretsiz + anında)
-  3. Cache TTL (Time To Live) ile eski verileri siler
-  4. Kaç çağrı kaydedildi (cache hit/miss) loglar
-
-Mülakatçıya: "OpenAI maliyetini caching ile %60-70 düşürdüm"
+Fuzzy lookup (RapidFuzz similarity between input texts) is available but off
+by default. It is not safe for CV parsing: two CVs built from the same
+template can be >95% similar while belonging to different people, and a fuzzy
+hit would return the first person's name and contact details to the second.
 """
 
 import hashlib
@@ -44,99 +20,102 @@ from functools import wraps
 
 
 # ═══════════════════════════════════════════════════════════
-# 1. IN-MEMORY CACHE (Basit ama etkili)
+# 1. IN-MEMORY CACHE
 # ═══════════════════════════════════════════════════════════
 
 class InMemoryCache:
     """
-    TTL destekli in-memory cache.
-    
-    Avantajları:
-        - Harici servis gerekmez (Redis yok)
-        - Sıfır maliyet
-        - Microsaniye erişim süresi
-    
-    Dezavantajları:
-        - Sunucu yeniden başlarsa cache sıfırlanır
-        - Bellek sınırlı (max_size ile kontrol)
-    
-    Kullanım:
-        cache = InMemoryCache(ttl=3600)  # 1 saat
+    In-memory cache with TTL and a size limit (oldest entry evicted first).
+
+    Entries are lost when the process restarts; use Redis or similar if the
+    API runs on more than one worker.
+
+    Usage:
+        cache = InMemoryCache(ttl=3600)
         cache.set("key", {"data": "value"})
-        result = cache.get("key")  # → {"data": "value"}
+        cache.get("key")  # -> {"data": "value"}
     """
 
     def __init__(self, ttl: int = 3600, max_size: int = 500):
         """
         Args:
-            ttl: Saniye cinsinden yaşam süresi (varsayılan: 1 saat)
-            max_size: Maksimum cache girişi sayısı
+            ttl: Time to live in seconds
+            max_size: Maximum number of entries
         """
         self._store: Dict[str, Dict] = {}
         self._ttl = ttl
         self._max_size = max_size
-        self._stats = {"hits": 0, "misses": 0, "evictions": 0}
+        self._stats = {"hits": 0, "fuzzy_hits": 0, "misses": 0, "evictions": 0}
 
     def _make_key(self, *args, **kwargs) -> str:
-        """Input'lardan deterministik bir cache key oluştur."""
+        """Build a deterministic key from the inputs."""
         raw = json.dumps({"args": args, "kwargs": kwargs}, sort_keys=True, default=str)
         return hashlib.sha256(raw.encode()).hexdigest()[:16]
 
-    def get(self, key: str, original_args: tuple = None, fuzzy_threshold: float = 0.95) -> Optional[Any]:
+    def _is_expired(self, entry: Dict) -> bool:
+        return time.time() - entry["timestamp"] > self._ttl
+
+    def get(
+        self,
+        key: str,
+        original_args: tuple = None,
+        fuzzy_threshold: float = 0.95,
+    ) -> Optional[Any]:
         """
-        Cache'den değer al. Süresi dolmuşsa None döner.
-        Eğer key doğrudan bulunamazsa ve original_args (özellikle string ise) verilmişse,
-        eski metinlerle fuzzy_threshold (%95) üzerinde benzerlik arar.
+        Return the cached value, or None on a miss or an expired entry.
+
+        If original_args is given and the key is not found, look for a stored
+        entry whose first long string argument is at least fuzzy_threshold
+        similar (RapidFuzz ratio).
         """
-        # 1. Exact Match (O(1) hızında)
         entry = self._store.get(key)
-        
-        # 2. Fuzzy Match (O(N) hızında) - sadece metin bazlı inputlar için
+
+        if entry is not None and self._is_expired(entry):
+            del self._store[key]
+            self._stats["evictions"] += 1
+            entry = None
+
         if entry is None and original_args is not None:
-            # args içindeki ilk büyük string'i (örn. CV metni veya Prompt) bul
-            search_text = next((arg for arg in original_args if isinstance(arg, str) and len(arg) > 20), None)
-            
-            if search_text:
-                try:
-                    from rapidfuzz import fuzz
-                    # Dictionary modifier hatası almamak için itemleri list'e al
-                    for stored_key, stored_data in list(self._store.items()):
-                        stored_args = stored_data.get("original_args", [])
-                        stored_text = next((arg for arg in stored_args if isinstance(arg, str) and len(arg) > 20), None)
-                        
-                        if stored_text:
-                            # Örn: %95 benzerlik varsa aynı CV Kabul et
-                            similarity = fuzz.ratio(search_text, stored_text) / 100.0
-                            if similarity >= fuzzy_threshold:
-                                entry = stored_data
-                                # İleride hızlı bulmak için bu varyasyonu da kaydet
-                                self._store[key] = entry
-                                self._stats["hits"] += 1
-                                self._stats["fuzzy_hits"] = self._stats.get("fuzzy_hits", 0) + 1
-                                return entry["value"]
-                except ImportError:
-                    pass # Rapidfuzz yoksa fuzzy match yapma
+            entry = self._fuzzy_lookup(original_args, fuzzy_threshold)
+            if entry is not None:
+                self._store[key] = entry
+                self._stats["hits"] += 1
+                self._stats["fuzzy_hits"] += 1
+                return entry["value"]
 
         if entry is None:
             self._stats["misses"] += 1
             return None
 
-        # TTL kontrolü
-        if time.time() - entry["timestamp"] > self._ttl:
-            # Süresi dolmuşsa orijinal keyi veya bulduğumuz keyi sil
-            if key in self._store:
-                del self._store[key]
-            self._stats["misses"] += 1
-            self._stats["evictions"] += 1
-            return None
-
         self._stats["hits"] += 1
         return entry["value"]
 
+    def _fuzzy_lookup(self, original_args: tuple, threshold: float) -> Optional[Dict]:
+        """Linear scan for a stored entry with a similar text argument."""
+        search_text = next(
+            (arg for arg in original_args if isinstance(arg, str) and len(arg) > 20), None
+        )
+        if not search_text:
+            return None
+        try:
+            from rapidfuzz import fuzz
+        except ImportError:
+            return None
+
+        for stored in list(self._store.values()):
+            if self._is_expired(stored):
+                continue
+            stored_text = next(
+                (arg for arg in stored.get("original_args", []) if isinstance(arg, str) and len(arg) > 20),
+                None,
+            )
+            if stored_text and fuzz.ratio(search_text, stored_text) / 100.0 >= threshold:
+                return stored
+        return None
+
     def set(self, key: str, value: Any, original_args: tuple = None) -> None:
-        """Cache'e değer yaz."""
-        # Max size kontrolü (LRU benzeri — en eski girişi sil)
-        if len(self._store) >= self._max_size:
+        """Store a value, evicting the oldest entry when full."""
+        if key not in self._store and len(self._store) >= self._max_size:
             oldest_key = min(self._store, key=lambda k: self._store[k]["timestamp"])
             del self._store[oldest_key]
             self._stats["evictions"] += 1
@@ -144,85 +123,80 @@ class InMemoryCache:
         self._store[key] = {
             "value": value,
             "timestamp": time.time(),
-            "original_args": original_args or []
+            "original_args": original_args or [],
         }
 
     def clear(self) -> None:
-        """Tüm cache'i temizle."""
+        """Remove all entries."""
         self._store.clear()
 
     def get_stats(self) -> Dict:
-        """Cache istatistiklerini döner."""
+        """Hit/miss counters and current size."""
         total = self._stats["hits"] + self._stats["misses"]
         hit_rate = self._stats["hits"] / total if total > 0 else 0.0
 
         return {
             "hits": self._stats["hits"],
-            "fuzzy_hits": self._stats.get("fuzzy_hits", 0),
+            "fuzzy_hits": self._stats["fuzzy_hits"],
             "misses": self._stats["misses"],
             "evictions": self._stats["evictions"],
             "hit_rate": round(hit_rate, 2),
             "size": len(self._store),
             "max_size": self._max_size,
-            "savings_estimate": f"~${self._stats['hits'] * 0.003:.3f} saved",
         }
 
 
 # ═══════════════════════════════════════════════════════════
-# 2. GLOBAL CACHE INSTANCES
+# 2. CACHE INSTANCES (one per call type)
 # ═══════════════════════════════════════════════════════════
 
-# Her LLM görevi için ayrı cache
-cv_parse_cache = InMemoryCache(ttl=7200, max_size=100)       # 2 saat
-skill_extract_cache = InMemoryCache(ttl=7200, max_size=200)  # 2 saat
-embedding_cache = InMemoryCache(ttl=86400, max_size=1000)    # 24 saat
-opportunity_cache = InMemoryCache(ttl=3600, max_size=500)    # 1 saat
+cv_parse_cache = InMemoryCache(ttl=7200, max_size=100)       # 2 hours
+skill_extract_cache = InMemoryCache(ttl=7200, max_size=200)  # 2 hours
+embedding_cache = InMemoryCache(ttl=86400, max_size=1000)    # 24 hours
 
 
 # ═══════════════════════════════════════════════════════════
-# 3. CACHE DECORATOR (En kolay kullanım)
+# 3. DECORATOR
 # ═══════════════════════════════════════════════════════════
 
-def cached(cache_instance: InMemoryCache):
+def cached(cache_instance: InMemoryCache, fuzzy: bool = False):
     """
-    Herhangi bir fonksiyonu cache'le.
-    
-    Kullanım:
+    Cache a function's return value by its arguments.
+
+    Args:
+        cache_instance: Cache to store results in
+        fuzzy: Also accept a near-duplicate text argument (see module
+            docstring for why this is off by default)
+
+    Usage:
         @cached(embedding_cache)
-        def generate_embedding(text: str):
-            return openai.embeddings.create(...)
-    
-    İlk çağrı: OpenAI API çağrılır, sonuç cache'lenir
-    Sonraki çağrılar: Cache'den gelir (ücretsiz + anında)
+        def generate_embedding(text: str): ...
     """
     def decorator(func):
         @wraps(func)
         def wrapper(*args, **kwargs):
             key = cache_instance._make_key(func.__name__, *args, **kwargs)
-            
-            # Cache'de var mı? (Fuzzy arama da dahil)
-            cached_result = cache_instance.get(key, original_args=args)
+
+            cached_result = cache_instance.get(key, original_args=args if fuzzy else None)
             if cached_result is not None:
                 return cached_result
-            
-            # Yoksa fonksiyonu çağır ve cache'le
+
             result = func(*args, **kwargs)
             cache_instance.set(key, result, original_args=args)
             return result
-        
+
         return wrapper
     return decorator
 
 
 # ═══════════════════════════════════════════════════════════
-# 4. TOPLU İSTATİSTİK
+# 4. STATS
 # ═══════════════════════════════════════════════════════════
 
 def get_all_cache_stats() -> Dict:
-    """Tüm cache instance'larının istatistiklerini döner."""
+    """Stats for every cache instance."""
     return {
         "cv_parse": cv_parse_cache.get_stats(),
         "skill_extract": skill_extract_cache.get_stats(),
         "embedding": embedding_cache.get_stats(),
-        "opportunity": opportunity_cache.get_stats(),
     }

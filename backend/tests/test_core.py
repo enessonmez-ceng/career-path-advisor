@@ -1,51 +1,24 @@
 """
-Test Suite — Career Path Advisor
-================================
+Unit tests for the deterministic parts of the pipeline: skill matching,
+LLM output validation and caching. No API keys needed.
 
-📚 KAYNAKLAR (Bunları oku/izle):
-─────────────────────────────────
-1. pytest resmi dokümantasyon:
-   https://docs.pytest.org/en/stable/
-   → pytest'in temel kullanımı, fixture'lar, parametrize.
-
-2. pytest fixtures:
-   https://docs.pytest.org/en/stable/how-to/fixtures.html
-   → Test verisi hazırlama. @pytest.fixture decorator'ü.
-
-3. Mocking (unittest.mock):
-   https://docs.python.org/3/library/unittest.mock.html
-   → API çağrılarını taklit etme. LLM/Supabase çağrılarını mock'lamak için.
-
-4. YouTube - "pytest Tutorial":
-   https://www.youtube.com/results?search_query=pytest+tutorial+beginner
-   → Görsel öğrenme için.
-
-5. Test Coverage:
-   https://pytest-cov.readthedocs.io/
-   → pip install pytest-cov
-   → pytest --cov=graph tests/ → kaç satır test ediliyor gösterir.
-
-ÇALIŞTIRMA:
-───────────
-   cd backend
-   pytest tests/ -v              # Tüm testleri çalıştır
-   pytest tests/ -v -k "skill"   # Sadece skill testlerini çalıştır
-   pytest tests/ --cov=graph     # Coverage raporu ile
+    cd backend
+    pytest tests/ -v
 """
 import pytest
 import sys
 import os
 
-# Backend dizinini path'e ekle
+# Make the backend package importable
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 
 
 # ═══════════════════════════════════════════════════════════
-# 1. SKILL MATCHER TESTLERİ
+# 1. SKILL MATCHER
 # ═══════════════════════════════════════════════════════════
 
 class TestJaccardSimilarity:
-    """Jaccard benzerlik testleri"""
+    """Jaccard similarity"""
 
     def test_identical_sets(self):
         from graph.utils.skill_matcher import jaccard_similarity
@@ -68,7 +41,7 @@ class TestJaccardSimilarity:
 
 
 class TestSkillCoverage:
-    """İlan gereksinimlerinin ne kadarı karşılanıyor?"""
+    """Share of required skills covered"""
 
     def test_full_coverage(self):
         from graph.utils.skill_matcher import skill_coverage
@@ -90,7 +63,7 @@ class TestSkillCoverage:
 
 
 class TestWeightedMatchScore:
-    """Ağırlıklı eşleştirme testleri"""
+    """Category-weighted match"""
 
     def test_returns_dict(self):
         from graph.utils.skill_matcher import weighted_match_score
@@ -114,7 +87,7 @@ class TestWeightedMatchScore:
 
 
 class TestCalculateMatchScore:
-    """Birleşik skor testleri"""
+    """Hybrid score"""
 
     def test_returns_all_fields(self):
         from graph.utils.skill_matcher import calculate_match_score
@@ -142,11 +115,11 @@ class TestCalculateMatchScore:
 
 
 # ═══════════════════════════════════════════════════════════
-# 2. LLM VALIDATOR TESTLERİ
+# 2. LLM VALIDATOR
 # ═══════════════════════════════════════════════════════════
 
 class TestFuzzyFindSkill:
-    """Fuzzy skill matching testleri"""
+    """Fuzzy skill lookup"""
 
     def test_exact_match(self):
         from graph.utils.llm_validator import fuzzy_find_skill
@@ -165,7 +138,7 @@ class TestFuzzyFindSkill:
 
 
 class TestValidateSkills:
-    """LLM skill çıktı doğrulama testleri"""
+    """Validation of LLM-extracted skills"""
 
     def test_valid_skills_pass(self):
         from graph.utils.llm_validator import validate_skills
@@ -199,11 +172,11 @@ class TestValidateSkills:
 
 
 # ═══════════════════════════════════════════════════════════
-# 3. CACHE SERVICE TESTLERİ
+# 3. CACHE SERVICE
 # ═══════════════════════════════════════════════════════════
 
 class TestInMemoryCache:
-    """Cache mekanizması testleri"""
+    """In-memory TTL cache"""
 
     def test_set_and_get(self):
         from graph.utils.cache_service import InMemoryCache
@@ -219,17 +192,17 @@ class TestInMemoryCache:
     def test_ttl_expiry(self):
         import time
         from graph.utils.cache_service import InMemoryCache
-        cache = InMemoryCache(ttl=1)  # 1 saniye TTL
+        cache = InMemoryCache(ttl=1)  # 1 second TTL
         cache.set("key1", "value1")
         time.sleep(1.5)
-        assert cache.get("key1") is None  # Süresi dolmuş
+        assert cache.get("key1") is None  # expired
 
     def test_max_size_eviction(self):
         from graph.utils.cache_service import InMemoryCache
         cache = InMemoryCache(ttl=60, max_size=2)
         cache.set("key1", "val1")
         cache.set("key2", "val2")
-        cache.set("key3", "val3")  # key1 evict edilmeli
+        cache.set("key3", "val3")  # evicts key1
         assert cache.get("key3") == "val3"
         assert cache.get("key1") is None
 
@@ -252,7 +225,7 @@ class TestInMemoryCache:
 
 
 class TestCacheDecorator:
-    """@cached decorator testleri"""
+    """@cached decorator"""
 
     def test_decorator_caches_result(self):
         from graph.utils.cache_service import InMemoryCache, cached
@@ -267,19 +240,64 @@ class TestCacheDecorator:
             return x * 2
 
         result1 = expensive_function(5)
-        result2 = expensive_function(5)  # Cache'den gelmeli
+        result2 = expensive_function(5)  # served from cache
 
         assert result1 == 10
         assert result2 == 10
-        assert call_count == 1  # Sadece 1 kez çağrılmalı
+        assert call_count == 1  # underlying function ran once
+
+
+    def test_decorator_is_exact_match_by_default(self):
+        """Near-duplicate CVs must not share a cached parse (personal data)."""
+        from graph.utils.cache_service import InMemoryCache, cached
+
+        cache = InMemoryCache(ttl=60)
+        calls = []
+
+        @cached(cache)
+        def parse(text):
+            calls.append(text)
+            return {"name": text.split()[0]}
+
+        base = " Software engineer with five years of Python, SQL and Docker experience in fintech."
+        assert parse("Alice" + base) == {"name": "Alice"}
+        assert parse("Bobby" + base) == {"name": "Bobby"}
+        assert len(calls) == 2
+
+    def test_decorator_fuzzy_opt_in(self):
+        from graph.utils.cache_service import InMemoryCache, cached
+
+        cache = InMemoryCache(ttl=60)
+        calls = []
+
+        @cached(cache, fuzzy=True)
+        def embed(text):
+            calls.append(text)
+            return len(text)
+
+        text = "Python developer with FastAPI, PostgreSQL and Docker experience"
+        embed(text)
+        embed(text + ".")  # near-duplicate
+        assert len(calls) == 1
+        assert cache.get_stats()["fuzzy_hits"] == 1
+
+    def test_fuzzy_ignores_expired_entries(self):
+        import time
+        from graph.utils.cache_service import InMemoryCache
+
+        cache = InMemoryCache(ttl=1)
+        text = "Python developer with FastAPI, PostgreSQL and Docker experience"
+        cache.set("k1", "old", original_args=(text,))
+        time.sleep(1.5)
+        assert cache.get("k2", original_args=(text + ".",)) is None
 
 
 # ═══════════════════════════════════════════════════════════
-# 4. INTEGRATION TESTLERİ
+# 4. RANKING
 # ═══════════════════════════════════════════════════════════
 
 class TestRankOpportunities:
-    """Toplu eşleştirme ve sıralama testi"""
+    """Batch scoring and ranking"""
 
     def test_ranking_order(self):
         from graph.utils.skill_matcher import rank_opportunities

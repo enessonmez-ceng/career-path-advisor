@@ -3,7 +3,7 @@ Parse Node
 Parses the uploaded CV document and extracts structured information.
 """
 from graph.state import CareerState
-from graph.chains.cv_parser import cv_parser_chain
+from graph.chains.cv_parser import parse_cv_text
 
 
 def parse_node(state: CareerState) -> dict:
@@ -25,7 +25,7 @@ def parse_node(state: CareerState) -> dict:
         }
     
     # Use the CV parser chain to extract structured data
-    parsed = cv_parser_chain.invoke({"cv_content": document_content})
+    parsed = parse_cv_text(document_content)
     
     # Convert experiences to state format
     experiences = []

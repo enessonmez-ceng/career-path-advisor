@@ -1,58 +1,27 @@
 """
-Skill Matcher — Kendi Eşleştirme Algoritman (LLM Kullanmadan)
-=============================================================
+Skill Matcher
+Deterministic, explainable scoring of a user profile against opportunities.
+No LLM call: the same input always gives the same score and explanation.
 
-📚 KAYNAKLAR (Bunları oku/izle):
-─────────────────────────────────
-1. Jaccard Similarity:
-   https://en.wikipedia.org/wiki/Jaccard_index
-   → İki kümenin benzerliğini ölçer: |A ∩ B| / |A ∪ B|
-
-2. TF-IDF (Term Frequency - Inverse Document Frequency):
-   https://scikit-learn.org/stable/modules/generated/sklearn.feature_extraction.text.TfidfVectorizer.html
-   → Kelimelerin önemini ölçer. Sık geçen ama her yerde olan kelimeler (ve, bir) düşük skor alır.
-
-3. Cosine Similarity:
-   https://en.wikipedia.org/wiki/Cosine_similarity
-   → İki vektör arasındaki açıyı ölçer. Embedding'lerle birlikte kullanılır.
-
-4. FuzzyWuzzy / RapidFuzz (Fuzzy String Matching):
-   https://github.com/seatgeek/fuzzywuzzy
-   → "Pytohn" ile "Python" arasındaki benzerliği bulur (Levenshtein distance).
-
-5. Scikit-learn metrikleri:
-   https://scikit-learn.org/stable/modules/metrics.html
-   → precision, recall, f1-score — algoritmanın başarısını ölçmek için.
-
-6. YouTube - "Build a Job Recommender System":
-   https://www.youtube.com/results?search_query=build+job+recommender+python
-   → Benzer projeler nasıl yapılmış, fikir almak için.
-
-AMAÇ:
-─────
-Bu dosyada LLM KULLANMADAN kendi skill-job matching algoritmanı yazacaksın.
-İki ana yöntem:
-  1. Set-based matching (Jaccard, Overlap coefficient)
-  2. TF-IDF + Cosine similarity
-
-Sonra LLM skoruyla kendi skorunu karşılaştırıp hangisinin daha iyi olduğunu göstereceksin.
-Bu, mülakatçıya "sadece API çağırmadım, kendi algoritmamı da yazdım ve karşılaştırdım" demen için.
+Components:
+  1. Set-based: Jaccard, overlap coefficient, skill coverage
+  2. Category-weighted skill match
+  3. TF-IDF cosine similarity between free texts (optional)
+  4. A weighted hybrid of the above
 """
 
 from typing import List, Dict, Optional
-from collections import Counter
-import math
 
 
 # ═══════════════════════════════════════════════════════════
-# 1. SET-BASED MATCHING (Basit ama etkili)
+# 1. SET-BASED MATCHING
 # ═══════════════════════════════════════════════════════════
 
 def jaccard_similarity(set_a: set, set_b: set) -> float:
     """
-    Jaccard benzerlik indeksi: |A ∩ B| / |A ∪ B|
-    
-    Örnek:
+    Jaccard index: |A ∩ B| / |A ∪ B|
+
+    Example:
         user_skills = {"python", "react", "sql"}
         job_skills  = {"python", "java", "sql", "docker"}
         jaccard = 2/5 = 0.40
@@ -66,13 +35,11 @@ def jaccard_similarity(set_a: set, set_b: set) -> float:
 
 def overlap_coefficient(set_a: set, set_b: set) -> float:
     """
-    Overlap katsayısı: |A ∩ B| / min(|A|, |B|)
-    Küçük kümenin ne kadarının örtüştüğünü ölçer.
-    
-    Neden Jaccard'dan farklı:
-        Kullanıcının 3 skill'i var, iş ilanı 10 skill istiyor.
-        Jaccard düşük çıkar ama overlap yüksek olabilir
-        (çünkü kullanıcının bildiği 3 skill'in hepsi ilana uygun olabilir).
+    Overlap coefficient: |A ∩ B| / min(|A|, |B|)
+    Share of the smaller set that overlaps.
+
+    Unlike Jaccard, a user with 3 skills against a 10-skill posting can still
+    score high if all 3 of their skills are relevant.
     """
     if not set_a or not set_b:
         return 0.0
@@ -82,14 +49,14 @@ def overlap_coefficient(set_a: set, set_b: set) -> float:
 
 def skill_coverage(user_skills: set, required_skills: set) -> float:
     """
-    İlanın istediği skill'lerin ne kadarını kullanıcı karşılıyor?
-    
-    Formül: |user ∩ required| / |required|
-    
-    Bu en pratik metrik:
+    Share of the required skills the user has.
+
+    Formula: |user ∩ required| / |required|
+
+    Example:
         required = {"python", "react", "docker", "sql"}
         user     = {"python", "sql", "javascript"}
-        coverage = 2/4 = 0.50 → kullanıcı ilanın %50'sini karşılıyor
+        coverage = 2/4 = 0.50
     """
     if not required_skills:
         return 0.0
@@ -98,16 +65,16 @@ def skill_coverage(user_skills: set, required_skills: set) -> float:
 
 
 # ═══════════════════════════════════════════════════════════
-# 2. WEIGHTED MATCHING (Skill'lere ağırlık ver)
+# 2. WEIGHTED MATCHING
 # ═══════════════════════════════════════════════════════════
 
-# Skill kategori ağırlıkları (isteğe göre ayarla)
+# Weight per skill category
 SKILL_WEIGHTS = {
     "programming_language": 1.0,    # Python, Java, C++
     "framework":           0.8,     # React, Django, Spring
     "database":            0.7,     # PostgreSQL, MongoDB
     "tool":                0.5,     # Git, Docker, Jira
-    "soft_skill":          0.3,     # İletişim, Takım çalışması
+    "soft_skill":          0.3,     # Communication, teamwork
     "default":             0.6,
 }
 
@@ -118,16 +85,15 @@ def weighted_match_score(
     skill_categories: Dict[str, str] = None,
 ) -> Dict:
     """
-    Ağırlıklı eşleştirme skoru.
-    
-    Her skill'in bir kategorisi ve ağırlığı var.
-    "Python bilmek" (programming_language, ağırlık=1.0) 
-    "Git bilmek"ten (tool, ağırlık=0.5) daha değerli.
+    Category-weighted match score.
+
+    Each skill has a category and weight, so a missing programming language
+    (weight 1.0) costs more than a missing tool (weight 0.5).
     
     Args:
-        user_skills: Kullanıcının skill'leri
-        job_skills: İlanın istediği skill'ler
-        skill_categories: Her skill'in kategorisi {"python": "programming_language", ...}
+        user_skills: User's skills
+        job_skills: Skills the posting requires
+        skill_categories: Category per skill {"python": "programming_language", ...}
     
     Returns:
         Dict with score, matched_skills, missing_skills, details
@@ -152,7 +118,7 @@ def weighted_match_score(
     matched = user_set & job_set
     missing = job_set - user_set
 
-    # Ağırlıklı skor hesapla
+    # Weighted score
     total_weight = 0.0
     matched_weight = 0.0
 
@@ -176,55 +142,50 @@ def weighted_match_score(
 
 
 # ═══════════════════════════════════════════════════════════
-# 3. TF-IDF MATCHING (İleri seviye)
+# 3. TF-IDF MATCHING
 # ═══════════════════════════════════════════════════════════
 
 def tfidf_similarity(user_text: str, job_texts: List[str]) -> List[float]:
     """
-    TF-IDF + Cosine Similarity ile metin tabanlı eşleştirme.
-    
-    Skill listesi yerine serbest metinleri karşılaştırır.
-    Örn: Kullanıcının CV özeti vs iş ilanı açıklamaları.
-    
-    NOT: Bu fonksiyon scikit-learn gerektirir.
-    Eğer yüklü değilse: pip install scikit-learn
+    TF-IDF + cosine similarity between free texts, e.g. a CV summary
+    against posting descriptions. Requires scikit-learn.
     
     Args:
-        user_text: Kullanıcının profil/CV metni
-        job_texts: İş ilanlarının açıklama metinleri
+        user_text: User profile / CV text
+        job_texts: Posting descriptions
     
     Returns:
-        Her ilan için benzerlik skoru (0.0-1.0)
+        Similarity per posting (0.0-1.0)
     """
     try:
         from sklearn.feature_extraction.text import TfidfVectorizer
         from sklearn.metrics.pairwise import cosine_similarity
     except ImportError:
-        print("scikit-learn yüklü değil. pip install scikit-learn")
+        print("scikit-learn is not installed; TF-IDF score set to 0")
         return [0.0] * len(job_texts)
 
     if not user_text or not job_texts:
         return [0.0] * len(job_texts)
 
-    # Tüm metinleri birleştir (ilk eleman kullanıcı)
+    # First document is the user
     all_texts = [user_text] + job_texts
 
-    # TF-IDF vektörleri oluştur
+    # Fit TF-IDF
     vectorizer = TfidfVectorizer(
         stop_words="english",
         max_features=1000,
-        ngram_range=(1, 2),  # Tek kelime + iki kelimelik gruplar
+        ngram_range=(1, 2),  # unigrams + bigrams
     )
     tfidf_matrix = vectorizer.fit_transform(all_texts)
 
-    # Kullanıcı vektörü vs tüm ilan vektörleri
+    # User vector vs every posting vector
     similarities = cosine_similarity(tfidf_matrix[0:1], tfidf_matrix[1:])
 
     return similarities[0].tolist()
 
 
 # ═══════════════════════════════════════════════════════════
-# 4. BİRLEŞİK SKOR (Hybrid Score)
+# 4. HYBRID SCORE
 # ═══════════════════════════════════════════════════════════
 
 def calculate_match_score(
@@ -235,16 +196,15 @@ def calculate_match_score(
     skill_categories: Dict[str, str] = None,
 ) -> Dict:
     """
-    TÜM yöntemleri birleştiren ana skor fonksiyonu.
-    
-    Formül:
+    Main score combining all components.
+
+    Formula:
         final_score = 0.4 * weighted_skill_score 
                     + 0.3 * coverage_score
-                    + 0.2 * tfidf_score (metin varsa)
+                    + 0.2 * tfidf_score   (only when both texts exist)
                     + 0.1 * overlap_score
 
-    Bu fonksiyon LLM KULLANMAZ. Tamamen deterministik.
-    Aynı input → her zaman aynı output.
+    No LLM call; fully deterministic.
     
     Returns:
         Dict with final_score, breakdown, matched/missing skills
@@ -267,7 +227,7 @@ def calculate_match_score(
         scores = tfidf_similarity(user_text, [job_text])
         tfidf_score = scores[0] if scores else 0.0
 
-    # Birleşik skor
+    # Hybrid score
     if user_text and job_text:
         final = (
             0.4 * weighted["score"]
@@ -276,7 +236,7 @@ def calculate_match_score(
             + 0.1 * overlap
         )
     else:
-        # Metin yoksa sadece skill-based
+        # No text: skill-based only
         final = (
             0.5 * weighted["score"]
             + 0.35 * coverage
@@ -300,33 +260,33 @@ def calculate_match_score(
 
 def _generate_explanation(weighted: Dict, coverage: float, final: float) -> str:
     """
-    Eşleştirme sonucunu AÇIKLANABILIR şekilde özetle.
-    LLM'den farklı olarak bu açıklama DETERMİNİSTİK — her seferinde aynı.
+    Human-readable summary of a match. Deterministic, unlike an LLM-written
+    explanation.
     """
     matched_count = weighted["total_matched"]
     required_count = weighted["total_required"]
     pct = weighted["coverage_pct"]
 
     if final >= 0.7:
-        level = "Güçlü eşleşme"
+        level = "Strong match"
     elif final >= 0.4:
-        level = "Orta eşleşme"
+        level = "Moderate match"
     else:
-        level = "Düşük eşleşme"
+        level = "Weak match"
 
     parts = [
-        f"{level}: {matched_count}/{required_count} gerekli skill karşılanıyor (%{pct})."
+        f"{level}: {matched_count}/{required_count} required skills covered ({pct}%)."
     ]
 
     if weighted["missing_skills"]:
         missing_str = ", ".join(weighted["missing_skills"][:5])
-        parts.append(f"Eksik: {missing_str}.")
+        parts.append(f"Missing: {missing_str}.")
 
     return " ".join(parts)
 
 
 # ═══════════════════════════════════════════════════════════
-# 5. BATCH MATCHING (Birden fazla ilan)
+# 5. BATCH MATCHING
 # ═══════════════════════════════════════════════════════════
 
 def rank_opportunities(
@@ -336,16 +296,16 @@ def rank_opportunities(
     top_k: int = 10,
 ) -> List[Dict]:
     """
-    Birden fazla ilanı kullanıcıyla eşleştirip sırala.
+    Score and rank opportunities for one user.
     
     Args:
-        user_skills: Kullanıcının skill'leri
-        opportunities: İlan listesi, her biri {"title", "required_skills", "description", ...}
-        user_text: Kullanıcının CV/profil metni
-        top_k: En iyi kaç sonuç dönsün
+        user_skills: User's skills
+        opportunities: Items with "title", "required_skills", "description", ...
+        user_text: User profile / CV text
+        top_k: Number of results to return
     
     Returns:
-        Skorla sıralanmış ilan listesi
+        Opportunities sorted by score
     """
     scored = []
 
@@ -369,7 +329,7 @@ def rank_opportunities(
             "match_explanation": result["explanation"],
         })
 
-    # En yüksek skora göre sırala
+    # Highest score first
     scored.sort(key=lambda x: x["match_score"], reverse=True)
 
     return scored[:top_k]

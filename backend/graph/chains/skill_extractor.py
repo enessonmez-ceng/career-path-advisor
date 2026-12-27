@@ -8,6 +8,7 @@ from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 
 from graph.state import SkillLevel
+from graph.utils.cache_service import cached, skill_extract_cache
 
 
 class EnrichedSkill(BaseModel):
@@ -63,6 +64,7 @@ Please categorize each skill, estimate proficiency level, and provide summaries.
 skill_extractor_chain = SKILL_EXTRACTOR_PROMPT | llm.with_structured_output(SkillExtractionResult)
 
 
+@cached(skill_extract_cache)
 def extract_and_enrich_skills(
     raw_skills: List[str],
     experience_context: str = ""

@@ -12,6 +12,8 @@ from typing import List, Optional
 from openai import OpenAI
 from dotenv import load_dotenv
 
+from graph.utils.cache_service import cached, embedding_cache
+
 load_dotenv()
 
 # ═══════════════════════════════════════════════════════════
@@ -38,6 +40,7 @@ def _get_client() -> OpenAI:
 # Core Embedding Functions
 # ═══════════════════════════════════════════════════════════
 
+@cached(embedding_cache)
 def generate_embedding(text: str) -> List[float]:
     """
     Generate a vector embedding for a given text.

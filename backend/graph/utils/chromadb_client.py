@@ -1,7 +1,7 @@
 """
 ChromaDB Client Utility
 Handles all ChromaDB operations: upsert, query, semantic search, and maintenance.
-Replaces the old Supabase client with a local vector database.
+Local, persistent vector store for opportunities (jobs, internships, courses).
 """
 import os
 import uuid
