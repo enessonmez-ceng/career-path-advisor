@@ -11,7 +11,7 @@ from typing import Optional
 from dotenv import load_dotenv
 
 # Load environment variables BEFORE importing graph modules
-# (chains initialize ChatOpenAI at module level, requiring OPENAI_API_KEY)
+# (chains initialize ChatGroq at module level, requiring GROQ_API_KEY)
 load_dotenv()
 
 from fastapi import FastAPI, UploadFile, File, Form, HTTPException
@@ -68,7 +68,8 @@ async def analyze_cv(
     
     # Save uploaded file to temp location
     temp_dir = tempfile.mkdtemp()
-    temp_path = os.path.join(temp_dir, file.filename)
+    # Keep only the base name so a crafted filename cannot escape temp_dir
+    temp_path = os.path.join(temp_dir, Path(file.filename).name)
     
     try:
         with open(temp_path, "wb") as buffer:
@@ -101,11 +102,6 @@ async def analyze_cv(
             "course_recommendations": [],
             "event_recommendations": [],
             "certification_recommendations": [],
-            "development_roadmap": "",
-            "draft_report": "",
-            "critique": "",
-            "final_report": "",
-            "iteration": 0,
         }
         
         # Run the career advisor graph asynchronously
@@ -146,10 +142,6 @@ async def analyze_cv(
             "course_recommendations": result.get("course_recommendations", []),
             "event_recommendations": result.get("event_recommendations", []),
             "certification_recommendations": result.get("certification_recommendations", []),
-            "development_roadmap": result.get("development_roadmap", ""),
-            "final_report": result.get("final_report", ""),
-            "critique": result.get("critique", ""),
-            "iterations": result.get("iteration", 0),
         }
         
         return response
@@ -164,6 +156,13 @@ async def analyze_cv(
     finally:
         # Clean up temp files
         shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+@app.get("/cache/stats")
+async def cache_stats():
+    """Hit/miss counters for the LLM and embedding caches."""
+    from graph.utils.cache_service import get_all_cache_stats
+    return get_all_cache_stats()
 
 
 @app.get("/roles")

@@ -8,6 +8,7 @@ from langchain_groq import ChatGroq
 from langchain_core.prompts import ChatPromptTemplate
 
 from graph.utils.document_loader import get_document_content
+from graph.utils.cache_service import cached, cv_parse_cache
 
 
 class Experience(BaseModel):
@@ -63,16 +64,20 @@ Extract the candidate's name, contact info, skills, work experience, education, 
 cv_parser_chain = CV_PARSER_PROMPT | llm.with_structured_output(ParsedCV)
 
 
+@cached(cv_parse_cache)  # exact match only: CVs carry personal data
+def parse_cv_text(cv_content: str) -> ParsedCV:
+    """Parse CV text into structured fields (cached by exact content)."""
+    return cv_parser_chain.invoke({"cv_content": cv_content})
+
+
 def parse_cv(file_path: str) -> ParsedCV:
     """
     Parse a CV file and extract structured information.
-    
+
     Args:
         file_path: Path to the CV file (PDF, DOCX, or TXT)
-        
+
     Returns:
         ParsedCV object containing extracted information
     """
-    cv_content = get_document_content(file_path)
-    result = cv_parser_chain.invoke({"cv_content": cv_content})
-    return result
+    return parse_cv_text(get_document_content(file_path))

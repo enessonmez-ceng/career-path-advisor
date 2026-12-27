@@ -1,35 +1,30 @@
-# LangChain Core
-langchain
+# LangChain / LangGraph
 langchain-core
 langchain-community
-
-# LangGraph
 langgraph
-
-# LLM Providers
 langchain-groq
-langchain-google-genai
-langchain-tavily
 
-# Web Framework
+# Embeddings
+openai
+
+# Web framework
 fastapi
 uvicorn
 python-multipart
 
-# Document Parsing
-pymupdf
-python-docx
+# Document parsing (PDF via pypdf, DOCX via docx2txt)
 pypdf
+docx2txt
 
-# Web Scraping
-scrapling
-beautifulsoup4
-requests
-
-# Vector Database
+# Vector database
 chromadb
 
-# Utilities
+# Matching and utilities
+scikit-learn
+rapidfuzz>=3.1.2
 python-dotenv
 pydantic
-rapidfuzz>=3.1.2
+tqdm
+
+# Tests
+pytest

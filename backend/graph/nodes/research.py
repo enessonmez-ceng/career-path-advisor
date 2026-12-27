@@ -21,16 +21,15 @@ async def research_node(state: CareerState) -> dict:
     # Extract skill names
     skill_names = [s.get("name", "") for s in current_skills if s.get("name")]
     
-    # Extract gap skill names
+    # NOTE: research runs in parallel with analyze, so skill_gaps is still
+    # empty here and the profile embedding is built from skills + role only.
     gap_names = [g.get("skill", "") for g in skill_gaps if g.get("skill")]
-    
+
     # Research all types of opportunities
     results = research_opportunities(
         current_skills=skill_names,
         target_role=target_role,
         skill_gaps=gap_names,
-        location="Turkey",
-        use_tavily=True,
     )
     
     return {

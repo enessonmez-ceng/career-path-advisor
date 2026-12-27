@@ -1,50 +1,22 @@
 """
-LLM Output Validator — LLM Çıktısını Doğrulama ve Düzeltme
-===========================================================
+LLM Output Validator
+Checks skills produced by the LLM against a known-skill list:
+  1. normalises aliases and typos (alias table, then RapidFuzz)
+  2. flags or rejects unknown skills (possible hallucinations)
+  3. validates opportunity records (URL, title, skills)
 
-📚 KAYNAKLAR (Bunları oku/izle):
-─────────────────────────────────
-1. Levenshtein Distance (Edit Distance):
-   https://en.wikipedia.org/wiki/Levenshtein_distance
-   → İki string arasındaki minimum düzenleme sayısı. "Pytohn" → "Python" = 2 düzenleme.
-
-2. RapidFuzz kütüphanesi:
-   https://github.com/rapidfuzz/RapidFuzz
-   → FuzzyWuzzy'nin hızlı versiyonu. String benzerliği için kullanılır.
-   → pip install rapidfuzz
-
-3. Pydantic Validation:
-   https://docs.pydantic.dev/latest/
-   → LLM çıktısını yapılandırılmış veriye çevirip doğrulama.
-
-4. Guardrails AI:
-   https://github.com/guardrails-ai/guardrails
-   → LLM çıktısı için validation framework'ü. İleri okuma.
-
-5. YouTube - "Validating LLM Output":
-   https://www.youtube.com/results?search_query=validate+llm+output+python
-   → LLM çıktı doğrulama best practice'leri.
-
-AMAÇ:
-─────
-LLM her zaman doğru çıktı üretmez. Bu dosya:
-  1. LLM'in çıkardığı skill'leri bilinen bir veritabanıyla karşılaştırır
-  2. Yanlış yazılmış skill'leri düzeltir (fuzzy matching)
-  3. Hallucination'ları (uydurma sonuçlar) tespit eder
-  4. Çıktı formatını doğrular
-
-Mülakatçıya: "LLM'e körü körüne güvenmiyorum, çıktısını doğruluyorum"
+Not yet called by the graph; it is covered by unit tests and will be wired
+into skill extraction once the extraction eval can measure its effect.
 """
 
 from typing import List, Dict, Optional, Tuple
 
 
 # ═══════════════════════════════════════════════════════════
-# BİLİNEN SKİLL VERİTABANI
+# KNOWN SKILLS
 # ═══════════════════════════════════════════════════════════
-# Bu listeyi genişletebilirsin. Amaç: LLM'in uydurduğu
-# skill'leri yakalamak. "Quantumflux Programming" gibi
-# bir şey gelirse, bu listede olmadığı için reddedilir.
+# Skills outside this set are treated as unverified, so an invented skill
+# such as "Quantumflux Programming" is caught.
 
 KNOWN_SKILLS = {
     # Programming Languages
@@ -82,7 +54,7 @@ KNOWN_SKILLS = {
     "agile", "scrum", "project management",
 }
 
-# Yaygın yazım hataları → doğru karşılıkları
+# Common abbreviations and spellings -> canonical name
 SKILL_ALIASES = {
     "js": "javascript",
     "ts": "typescript",
@@ -108,28 +80,28 @@ SKILL_ALIASES = {
 
 def fuzzy_find_skill(skill_name: str, threshold: int = 80) -> Optional[str]:
     """
-    Yanlış yazılmış bir skill'i bilinen skill veritabanında ara.
-    
-    Önce alias'lara bak, sonra fuzzy match yap.
-    
+    Map a possibly misspelled skill to a known skill.
+
+    Checks exact match, then aliases, then fuzzy match.
+
     Args:
-        skill_name: LLM'in çıkardığı skill adı
-        threshold: Minimum benzerlik skoru (0-100)
-    
+        skill_name: Skill name produced by the LLM
+        threshold: Minimum similarity score (0-100)
+
     Returns:
-        Düzeltilmiş skill adı veya None
+        Canonical skill name, or None
     """
     normalized = skill_name.lower().strip()
 
-    # 1. Direkt eşleşme
+    # 1. Exact match
     if normalized in KNOWN_SKILLS:
         return normalized
 
-    # 2. Alias kontrolü
+    # 2. Alias
     if normalized in SKILL_ALIASES:
         return SKILL_ALIASES[normalized]
 
-    # 3. Fuzzy match (RapidFuzz gerekli)
+    # 3. Fuzzy match (needs RapidFuzz)
     try:
         from rapidfuzz import fuzz, process
         
@@ -142,7 +114,7 @@ def fuzzy_find_skill(skill_name: str, threshold: int = 80) -> Optional[str]:
         if result:
             return result[0]  # (match, score, index)
     except ImportError:
-        # RapidFuzz yoksa basit contains kontrolü (min 4 karakter)
+        # Without RapidFuzz: substring check (min 4 characters)
         if len(normalized) >= 4:
             for known in KNOWN_SKILLS:
                 if len(known) >= 4 and (normalized in known or known in normalized):
@@ -152,7 +124,7 @@ def fuzzy_find_skill(skill_name: str, threshold: int = 80) -> Optional[str]:
 
 
 # ═══════════════════════════════════════════════════════════
-# 2. LLM ÇIKTI DOĞRULAMA
+# 2. LLM OUTPUT VALIDATION
 # ═══════════════════════════════════════════════════════════
 
 def validate_skills(
@@ -160,18 +132,18 @@ def validate_skills(
     strict: bool = False,
 ) -> Dict:
     """
-    LLM'in çıkardığı skill listesini doğrula ve düzelt.
-    
+    Validate and normalise the skills the LLM extracted from a CV.
+
     Args:
-        llm_skills: LLM'in CV'den çıkardığı skill'ler
-        strict: True ise bilinmeyen skill'leri tamamen at
-    
+        llm_skills: Skills produced by the LLM
+        strict: If True, drop unknown skills instead of flagging them
+
     Returns:
         {
-            "validated": [...],     # Doğrulanmış skill'ler
-            "corrected": [...],     # Düzeltilmiş skill'ler (orijinal → düzeltilmiş)
-            "rejected": [...],      # Reddedilen (bilinmeyen) skill'ler
-            "confidence": 0.85,     # Doğrulama güven skoru
+            "validated": [...],     # accepted skills
+            "corrected": [...],     # original -> corrected pairs
+            "rejected": [...],      # rejected skills with a reason
+            "confidence": 0.85,     # share of skills matched directly
         }
     """
     validated = []
@@ -189,7 +161,7 @@ def validate_skills(
             rejected.append({"original": skill, "reason": "Too long (probably a sentence)"})
             continue
 
-        # Doğrudan eşleşme
+        # Exact match
         if normalized in KNOWN_SKILLS:
             validated.append(normalized)
             continue
@@ -209,18 +181,18 @@ def validate_skills(
                 corrected.append({"original": skill, "corrected": match})
             continue
 
-        # Bilinmeyen skill
+        # Unknown skill
         if strict:
             rejected.append({"original": skill, "reason": "Unknown skill"})
         else:
-            # Strict değilse kabul et ama işaretle
+            # Non-strict: keep it but mark it unverified
             validated.append(normalized)
             corrected.append({"original": skill, "corrected": normalized, "note": "Unverified"})
 
-    # Duplikasyonları temizle
+    # Remove duplicates
     validated = list(dict.fromkeys(validated))
 
-    # Güven skoru
+    # Confidence score
     total = len(llm_skills)
     if total > 0:
         direct_matches = total - len(corrected) - len(rejected)
@@ -248,27 +220,27 @@ def validate_skills(
 
 def validate_opportunity(opportunity: Dict) -> Dict:
     """
-    LLM'in önerdiği bir ilanı/kursu doğrula.
-    
-    Kontroller:
-    - URL geçerli mi?
-    - Başlık mantıklı mı?
-    - Duplikasyon var mı?
-    
+    Validate an opportunity record (job, internship or course).
+
+    Checks:
+    - URL present and well formed
+    - title present and of sensible length
+    - required skills normalised
+
     Returns:
         {"is_valid": bool, "issues": [...], "cleaned": {...}}
     """
     issues = []
     cleaned = dict(opportunity)
 
-    # URL kontrolü
+    # URL
     url = opportunity.get("url", "")
     if not url:
         issues.append("Missing URL")
     elif not url.startswith(("http://", "https://")):
         issues.append(f"Invalid URL format: {url}")
 
-    # Başlık kontrolü
+    # Title
     title = opportunity.get("title", "")
     if not title:
         issues.append("Missing title")
